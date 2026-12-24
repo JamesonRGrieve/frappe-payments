@@ -387,6 +387,7 @@ class RazorpaySettings(Document):
 					data=payment_options,
 				)
 				order["integration_request"] = integration_request.name
+				integration_request.update_status({"order_id": order.get("id")}, integration_request.status)
 				return order  # Order returned to be consumed by razorpay.js
 			except Exception:
 				frappe.log(frappe.get_traceback())
@@ -396,8 +397,7 @@ class RazorpaySettings(Document):
 		self.data = frappe._dict(data)
 
 		try:
-			self.integration_request = frappe.get_doc("Integration Request", self.data.token)
-			self.integration_request.update_status(self.data, "Queued")
+			self.set_payment(self.data.token, self.data.razorpay_payment_id)
 			return self.authorize_payment()
 
 		except Exception:
@@ -411,6 +411,19 @@ class RazorpaySettings(Document):
 				),
 				"status": 401,
 			}
+
+	def set_payment(self, integration_request, payment_id):
+		"""Note the payment on its Integration Request."""
+		self.integration_request = frappe.get_doc("Integration Request", integration_request)
+		self.integration_request.update_status({"razorpay_payment_id": payment_id}, "Queued")
+		self.data = frappe._dict(json.loads(self.integration_request.data))
+
+	def validate_payment_order(self, payment, data):
+		"""Check that the payment and the Integration Request have the same order."""
+		if data.get("subscription_id"):
+			return
+		if not data.get("order_id") or payment.get("order_id") != data.get("order_id"):
+			frappe.throw(_("Payment {0} was not made for this order").format(payment.get("id")))
 
 	def authorize_payment(self):
 		"""
@@ -426,6 +439,7 @@ class RazorpaySettings(Document):
 				f"https://api.razorpay.com/v1/payments/{self.data.razorpay_payment_id}",
 				auth=(settings.api_key, settings.api_secret),
 			)
+			self.validate_payment_order(resp, data)
 
 			if resp.get("status") == "authorized":
 				self.integration_request.update_status(data, "Authorized")
@@ -651,18 +665,8 @@ def order_payment_success(integration_request, params):
 	        params (string): Params to be updated for integration request.
 	"""
 	params = json.loads(params)
-	integration = frappe.get_doc("Integration Request", integration_request)
-
-	# Update integration request
-	integration.update_status(params, integration.status)
-	integration.reload()
-
-	data = json.loads(integration.data)
 	controller = frappe.get_doc("Razorpay Settings")
-
-	# Update payment and integration data for payment controller object
-	controller.integration_request = integration
-	controller.data = frappe._dict(data)
+	controller.set_payment(integration_request, params.get("razorpay_payment_id"))
 
 	# Authorize payment
 	controller.authorize_payment()

@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import frappe
 import razorpay
+from frappe.integrations.utils import create_request_log
 from frappe.tests import IntegrationTestCase, UnitTestCase
 
 from payments.payment_gateways.doctype.razorpay_settings.razorpay_settings import (
@@ -11,6 +12,7 @@ from payments.payment_gateways.doctype.razorpay_settings.razorpay_settings impor
 	from_paise,
 	to_paise,
 )
+from payments.templates.pages.razorpay_checkout import make_payment
 
 
 class TestRazorpayMoney(UnitTestCase):
@@ -140,3 +142,35 @@ class TestRazorpayRefund(IntegrationTestCase):
 				self.settings.refund_payment("pay_123", 10)
 
 		self.assertIn("atleast INR 1.00", str(raised.exception))
+
+
+class TestRazorpayPaymentOrder(IntegrationTestCase):
+	def pay(self, payment, **stored):
+		request = create_request_log(
+			{"amount": 500, "currency": "INR", "order_id": "order_1", **stored}, service_name="Razorpay"
+		)
+		module = "payments.payment_gateways.doctype.razorpay_settings.razorpay_settings.make_get_request"
+		frappe.flags.integration_request = frappe._dict(status_code=200)
+		self.addCleanup(frappe.flags.pop, "integration_request", None)
+		with patch(module, return_value={"id": "pay_1", "status": "captured", **payment}):
+			result = make_payment("pay_1", '{"amount": 1, "order_id": "order_2"}', "User", "Guest", request.name)
+		request.reload()
+		return request, frappe.parse_json(request.data), result
+
+	def test_payment_of_the_order_completes_the_request(self):
+		request, data, result = self.pay({"order_id": "order_1"})
+		self.assertEqual(request.status, "Completed")
+		self.assertTrue(result["redirect_to"].startswith("payment-success"))
+		self.assertEqual((data["amount"], data["order_id"]), (500, "order_1"))
+		self.assertNotIn("reference_doctype", data)
+
+	def test_payment_of_another_order_is_refused(self):
+		for payment, stored in (
+			({"order_id": "order_2"}, {}),
+			({}, {}),
+			({}, {"order_id": None}),
+		):
+			with self.subTest(payment=payment, stored=stored):
+				request, _data, result = self.pay(payment, **stored)
+				self.assertNotEqual(request.status, "Completed")
+				self.assertTrue(result["redirect_to"].startswith("payment-failed"))

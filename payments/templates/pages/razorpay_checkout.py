@@ -74,21 +74,9 @@ def make_payment(
 	reference_docname: str,
 	token: str,
 ):
-	data = {}
-
-	if isinstance(options, str):
-		data = json.loads(options)
-
-	data.update(
-		{
-			"razorpay_payment_id": razorpay_payment_id,
-			"reference_docname": reference_docname,
-			"reference_doctype": reference_doctype,
-			"token": token,
-		}
+	data = frappe.get_doc("Razorpay Settings").create_request(
+		{"razorpay_payment_id": razorpay_payment_id, "token": token}
 	)
-
-	data = frappe.get_doc("Razorpay Settings").create_request(data)
 	# Also reachable over GET, which Frappe does not commit, and the payment must be recorded.
 	frappe.db.commit()  # nosemgrep
 	return data
